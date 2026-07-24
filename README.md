@@ -35,17 +35,57 @@ This has been tested on a Linux x86 host machine with Docker. For RISC-V, we rec
 
 Install the required dependencies by following their official installation guides:
 
-1. **LLVM** – Follow the instructions in the [LLVM Installation Guide](https://llvm.org/docs/GettingStarted.html#getting-the-source-code-and-building-llvm$0).
-2. **SVF** – Follow the instructions in the [SVF Documentation](https://github.com/SVF-tools/SVF).
-3. **PostgreSQL** – Follow the instructions in the [PostgreSQL Documentation](https://www.postgresql.org/download/).
-4. **RISC-V GNU Toolchain** – Follow the instructions in the [RISC-V GNU Toolchain Repository](https://github.com/riscv-collab/riscv-gnu-toolchain#risc-v-gnu-compiler-toolchain$0).
-5. Clone the AADB toolchain repository:
+## Ubuntu Dependencies
 
-   ```bash
-   git clone <repository_url>
+Install the required system packages:
+
+```bash
+sudo apt-get update
+
+sudo apt-get install -y \
+    git wget unzip pipx \
+    python3-psutil python3-pandas python3-matplotlib python3-seaborn \
+    lmod locales doxygen make cmake ninja-build just g++ gfortran bear autoconf texinfo \
+    build-essential gcc-multilib gcc-mingw-w64 \
+    libasound2-dev libpulse-dev libdbus-1-dev \
+    libfontconfig-dev libfreetype-dev libgnutls28-dev \
+    libgl-dev libunwind-dev \
+    libx11-dev libxcomposite-dev libxcursor-dev \
+    libxfixes-dev libxi-dev libxrandr-dev \
+    libxrender-dev libxext-dev \
+    libwayland-bin libwayland-dev libegl-dev \
+    libxkbcommon-dev libxkbregistry-dev \
+    libxaw7-dev xaw3dg-dev \
+    libgtk-3-dev libglib2.0-dev libtree-sitter-dev \
+    default-libmysqlclient-dev mysql-server \
+    libpq-dev libfmt-dev \
+    libgif-dev libxpm-dev libjpeg-dev libtiff-dev \
+    libmpfr-dev libxxhash-dev \
+    gawk flex bison \
+    lld
+```
+
+### PostgreSQL 18
+
+```bash
+sudo apt-get install -y postgresql-common
+
+printf '\n' | sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
+
+sudo apt-get update
+
+sudo apt-get install -y postgresql-18
+```
+
+   ```Setup LLVM, SVF and RISCV gcc toolchain
+./setup.sh
+This setup script builds LLVM, SVF and RISCV GCC toolchain
+
    ```
-6. Install **SPEC CPU® 2017** by following the instructions provided with your licensed distribution from SPEC.
-
+   ``` Benchmark Setup
+   If you have a copy of SPEC2017, place it inside the `Sources/` folder. (Please copy the uncompromised SPEC setup)
+   The makefiles look for Makefile.deps and Makefile.Spec
+```
 # Experiment Workflow
 ## x86 
 To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on host machine (x86 Intel), navigate to the directory where AADB toolchain is installed and run the command: 
@@ -60,6 +100,7 @@ This command will compile the benchmarks as described in section section 3, gath
 To cross-compile and generate binaries for RISC-V, run the command: 
 
 ```bash
+Modify the RISCV flag in make.py and set it to 1
 python3 make.py
 ```
 
