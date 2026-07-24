@@ -77,9 +77,15 @@ sudo apt-get update
 sudo apt-get install -y postgresql-18
 ```
 
-   ```
-6. If you have a copy of SPEC2017, place it inside the `Sources/` folder.
+   ```Setup LLVM, SVF and RISCV gcc toolchain
+./setup.sh
+This setup script builds LLVM, SVF and RISCV GCC toolchain
 
+   ```
+   ``` Benchmark Setup
+   If you have a copy of SPEC2017, place it inside the `Sources/` folder. (Please copy the uncompromised SPEC setup)
+   The makefiles look for Makefile.deps and Makefile.Spec
+```
 # Experiment Workflow
 ## x86 
 To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on host machine (x86 Intel), navigate to the directory where AADB toolchain is installed and run the command: 
