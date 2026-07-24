@@ -89,24 +89,23 @@ This setup script builds LLVM, SVF and RISCV GCC toolchain
 # Experiment Workflow
 TODO: Paths in the scripts have to be updated
 ## x86 
-To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on host machine (x86 Intel), navigate to the directory where AADB toolchain is installed and run the command: 
+To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on the host machine (x86 Intel), navigate to the directory where the AADB toolchain is installed and run the command: 
 
 ```bash
 python3 make.py
 ```
 
-This command will compile the benchmarks as described in section section 3, gather the execution time, static numbers as reported in Table 4 and compilation time numbers, and generate CSV files.
+This command will compile the benchmarks as described in Section 3, gather the execution time, static numbers as reported in Table 4, and compilation time numbers, and generate CSV files.
 
 ## RISC-V
 To cross-compile and generate binaries for RISC-V, run the command: 
 
 ```bash
-Modify the RISCV flag in make.py and set it to 1
-python3 make.py
+python3 make.py (Modify the RISCV flag in make.py and set it to 1)
 ```
 
-This command will cross-compile all the SPEC CPU 2017 specified in the subsection 4.2 and the benchmarks are compiled as described in section 3, and the statically linked ELFs will be available on the host machine ${AADB clone dir}/Sources/SPECCPU2017 along with run_all_riscv.sh script to run the files on the RISC-V CPU.
+This command will cross-compile all the SPEC CPU 2017 benchmarks specified in subsection 4.2 and the benchmarks are compiled as described in section 3, and the statically linked ELFs will be available on the host machine ${AADB clone dir}/Source/SPECCPU2017 along with run_all_riscv.sh script to run the files on the RISC-V CPU.
 
 # Evaluation and Expected Results
-We expect AADB will enhance code optimization and reduce execution time, but the performance improvements may vary across different hardware platforms, since the code generation at middle are hardware-dependent. If experimental setup is as specified in the methodology section then we expect to get the same results as in the results section.
+We expect AADB will enhance code optimization and reduce execution time, but the performance improvements may vary across different hardware platforms, since the code generation at middle are hardware-dependent. If the experimental setup is as specified in the methodology section, then we expect to get the same results as in the results section.
 
