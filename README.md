@@ -100,6 +100,7 @@ This command will compile the benchmarks as described in section section 3, gath
 To cross-compile and generate binaries for RISC-V, run the command: 
 
 ```bash
+Modify the RISCV flag in make.py and set it to 1
 python3 make.py
 ```
 
