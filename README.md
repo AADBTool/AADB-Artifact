@@ -98,10 +98,11 @@ python3 make.py
 This command will compile the benchmarks as described in Section 3, gather the execution time, static numbers as reported in Table 4, and compilation time numbers, and generate CSV files.
 
 ## RISC-V
-To cross-compile and generate binaries for RISC-V, run the command: 
+To cross-compile and generate binaries for RISC-V
+Modify the RISCV flag in make.py and set it to 1, and run the command:
 
 ```bash
-python3 make.py (Modify the RISCV flag in make.py and set it to 1)
+python3 make.py
 ```
 
 This command will cross-compile all the SPEC CPU 2017 benchmarks specified in subsection 4.2 and the benchmarks are compiled as described in section 3, and the statically linked ELFs will be available on the host machine ${AADB clone dir}/Source/SPECCPU2017 along with run_all_riscv.sh script to run the files on the RISC-V CPU.
