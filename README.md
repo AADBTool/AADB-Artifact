@@ -5,7 +5,7 @@ It includes the source code for the proposed tool, along with scripts to compile
 - **Algorithm:** Database which stores and reuses the alias
 analysis results in the optimization passes.
 - **Program:** SPECCPU2017, not included in this repository, refer  to [http://www.spec.org/cpu2017] for downloading.
-- **Compilation:** Publicly available and included in this artifact: LLVM v18.0 and SVF3.2
+- **Compilation:** Publicly available and included in this artifact: LLVM v16.0 and SVF3.2
 - **Transformations:** Modified LLVM pass manager which
 can query the database to be used in the optimization passes
 included in this artifact.
