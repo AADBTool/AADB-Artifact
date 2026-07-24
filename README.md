@@ -87,6 +87,7 @@ This setup script builds LLVM, SVF and RISCV GCC toolchain
    The makefiles look for Makefile.deps and Makefile.Spec
 ```
 # Experiment Workflow
+TODO: Paths in the scripts have to be updated
 ## x86 
 To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on host machine (x86 Intel), navigate to the directory where AADB toolchain is installed and run the command: 
 
