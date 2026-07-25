@@ -1,11 +1,11 @@
 # README
-It includes the source code for the proposed tool, along with scripts to compile and reproduce experimental results presented in the paper. We provide a Docker image containing all necessary dependencies preinstalled, enabling straightforward setup and execution of the experiments. The setup supports running the experiments on an x86 host, and it also allows cross-compilation for RISC-V ISA The reported results were obtained on Intel Xeon Silver 4314 processor ([Intel Xeon Silver 4314 Specifications](https://www.intel.com/content/www/us/en/products/sku/215269/intel-xeon-silver-4314-processor-24m-cache-2-40-ghz/specifications.html)) based on the Ice Lake server microarchitecture, and a SpacemiT K1 processor [SpacemiT K1 Datasheet](https://docs.banana-pi.org/en/BPI-F3/SpacemiT_K1_datasheet) with eight RISC-V cores supporting the RISC-V 64GCVB instruction set and the RVA22 standard.
+This git project includes the source code for the proposed tool, along with scripts to compile and reproduce experimental results presented in the paper. We provide a Docker image containing all necessary dependencies preinstalled, enabling straightforward setup and execution of the experiments. The setup supports running the experiments on an x86 host, and it also allows cross-compilation for RISC-V ISA The reported results were obtained on Intel Xeon Silver 4314 processor ([Intel Xeon Silver 4314 Specifications](https://www.intel.com/content/www/us/en/products/sku/215269/intel-xeon-silver-4314-processor-24m-cache-2-40-ghz/specifications.html)) based on the Ice Lake server microarchitecture, and a SpacemiT K1 processor [SpacemiT K1 Datasheet](https://docs.banana-pi.org/en/BPI-F3/SpacemiT_K1_datasheet) with eight RISC-V cores supporting the RISC-V 64GCVB instruction set and the RVA22 standard.
 
 ## Artifact Check-List
 - **Algorithm:** Database which stores and reuses the alias
 analysis results in the optimization passes.
 - **Program:** SPECCPU2017, not included in this repository, refer  to [http://www.spec.org/cpu2017] for downloading.
-- **Compilation:** Publicly available and included in this artifact: LLVM v18.0 and SVF3.2
+- **Compilation:** Publicly available and included in this artifact: LLVM v16.0 and SVF3.2
 - **Transformations:** Modified LLVM pass manager which
 can query the database to be used in the optimization passes
 included in this artifact.
@@ -94,25 +94,26 @@ This setup script builds LLVM, SVF and RISCV GCC toolchain
    The makefiles look for Makefile.deps and Makefile.Spec
 ```
 # Experiment Workflow
+TODO: Paths in the scripts have to be updated
 ## x86 
-To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on host machine (x86 Intel), navigate to the directory where AADB toolchain is installed and run the command: 
+To compile, run, and verify the results discussed in this paper (Table 4, Figure 5 and 6, on the host machine (x86 Intel), navigate to the directory where the AADB toolchain is installed and run the command: 
 
 ```bash
 python3 make.py
 ```
 
-This command will compile the benchmarks as described in section section 3, gather the execution time, static numbers as reported in Table 4 and compilation time numbers, and generate CSV files.
+This command will compile the benchmarks as described in Section 3, gather the execution time, static numbers as reported in Table 4, and compilation time numbers, and generate CSV files.
 
 ## RISC-V
-To cross-compile and generate binaries for RISC-V, run the command: 
+To cross-compile and generate binaries for RISC-V
+Modify the RISCV flag in make.py and set it to 1, and run the command:
 
 ```bash
-Modify the RISCV flag in make.py and set it to 1
 python3 make.py
 ```
 
-This command will cross-compile all the SPEC CPU 2017 specified in the subsection 4.2 and the benchmarks are compiled as described in section 3, and the statically linked ELFs will be available on the host machine ${AADB clone dir}/Sources/SPECCPU2017 along with run_all_riscv.sh script to run the files on the RISC-V CPU.
+This command will cross-compile all the SPEC CPU 2017 benchmarks specified in subsection 4.2 and the benchmarks are compiled as described in section 3, and the statically linked ELFs will be available on the host machine ${AADB clone dir}/Source/SPECCPU2017 along with run_all_riscv.sh script to run the files on the RISC-V CPU.
 
 # Evaluation and Expected Results
-We expect AADB will enhance code optimization and reduce execution time, but the performance improvements may vary across different hardware platforms, since the code generation at middle are hardware-dependent. If experimental setup is as specified in the methodology section then we expect to get the same results as in the results section.
+We expect AADB will enhance code optimization and reduce execution time, but the performance improvements may vary across different hardware platforms, since the code generation at middle are hardware-dependent. If the experimental setup is as specified in the methodology section, then we expect to get the same results as in the results section.
 
