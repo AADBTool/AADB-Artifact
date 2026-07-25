@@ -75,6 +75,13 @@ printf '\n' | sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
 sudo apt-get update
 
 sudo apt-get install -y postgresql-18
+
+export DB_NAME=my_project_db
+export DB_USER=my_project_user
+export DB_PASSWORD=secret
+export DB_SCHEMA=my_project_schema
+
+./scripts/setup_postgres.sh
 ```
 
    ```Setup LLVM, SVF and RISCV gcc toolchain
