@@ -1,0 +1,1244 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f5b9dd50..13f04099 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -93,6 +93,7 @@ option(SVF_EXPORT_DYNAMIC "Export all (not only the actually used) symbols to dy
+ option(SVF_ENABLE_ASSERTIONS "Always enable debugging assertions, also if the build type is a release build")
+ option(SVF_ENABLE_RTTI "Adds -fno-rtti to disable runtime type information (RTTI)" ON)
+ option(SVF_ENABLE_EXCEPTIONS "Adds -fno-exceptions to disable exception handling" ON)
++set(SVF_ENABLE_OPENMP ON CACHE BOOL "Enable OpenMP support for parallel processing" FORCE)
+ 
+ # If building dynamic libraries, always enable PIC
+ if(SVF_SHARED_LIBS AND NOT SVF_USE_PIC)
+@@ -191,6 +192,7 @@ message(
+   SVF option - Generating debug information:        ${SVF_WARN_AS_ERROR}
+   SVF option - Exporting all dynamic symbols:       ${SVF_EXPORT_DYNAMIC}
+   SVF option - Forcefully enabling assertions:      ${SVF_ENABLE_ASSERTIONS}
++  SVF option - Enabling OpenMP support:             ${SVF_ENABLE_OPENMP}
+ 
+   CMake root directory:                             ${CMAKE_SOURCE_DIR}
+   CMake binary directory:                           ${CMAKE_BINARY_DIR}
+@@ -224,6 +226,31 @@ message(
+   Z3 C++ include dirs:  ${Z3_CXX_INCLUDE_DIRS}"
+ )
+ 
++# =================================================================================
++# SVF OpenMP dependency finding
++# =================================================================================
++
++# Find OpenMP package if enabled
++if(SVF_ENABLE_OPENMP)
++  find_package(OpenMP REQUIRED)
++  if(OpenMP_CXX_FOUND)
++    message(
++      STATUS
++        "Using OpenMP package:
++  OpenMP version:       ${OpenMP_CXX_VERSION}
++  OpenMP compile flags: ${OpenMP_CXX_FLAGS}
++  OpenMP link flags:    ${OpenMP_CXX_LIBRARIES}"
++    )
++  else()
++    message(FATAL_ERROR "OpenMP requested but not found. Please install OpenMP or set SVF_ENABLE_OPENMP=OFF")
++  endif()
++else()
++  message(STATUS "OpenMP support disabled (SVF_ENABLE_OPENMP=OFF)")
++endif()
++
++# Find SQLite3 for the WPA alias database backend
++find_package(SQLite3 REQUIRED)
++
+ # =================================================================================
+ # SVF configuration interface library
+ # =================================================================================
+@@ -264,6 +291,12 @@ target_compile_definitions(SvfFlags INTERFACE $<BUILD_INTERFACE:SVF_INSTALL_EXTA
+ # Add Z3 as a public dependency on the interface to ensure any users inherit the dependency
+ target_link_libraries(SvfFlags INTERFACE ${Z3_LIBRARIES})
+ 
++# Add OpenMP as a public dependency if enabled
++if(SVF_ENABLE_OPENMP)
++  target_link_libraries(SvfFlags INTERFACE OpenMP::OpenMP_CXX)
++  target_compile_definitions(SvfFlags INTERFACE SVF_ENABLE_OPENMP)
++endif()
++
+ # Ensure the interface library is exposed during installation
+ install(TARGETS SvfFlags EXPORT SVFTargets)
+ 
+diff --git a/svf-llvm/include/SVF-LLVM/LLVMModule.h b/svf-llvm/include/SVF-LLVM/LLVMModule.h
+index 431dcc13..ef36ec21 100644
+--- a/svf-llvm/include/SVF-LLVM/LLVMModule.h
++++ b/svf-llvm/include/SVF-LLVM/LLVMModule.h
+@@ -70,7 +70,7 @@ public:
+     /// llvm value to sym id map
+     /// local (%) and global (@) identifiers are pointer types which have a value node id.
+     typedef OrderedMap<const Value*, NodeID> ValueToIDMapTy;
+-
++    typedef OrderedMap<NodeID, uint32_t> IDToIntMapTy;
+     typedef OrderedMap<const Function*, NodeID> FunToIDMapTy;
+ 
+     typedef std::vector<const Function*> FunctionSet;
+@@ -112,6 +112,7 @@ private:
+     Map<const Function*, DominatorTree> FunToDominatorTree;
+ 
+     ValueToIDMapTy valSymMap;  ///< map a value to its sym id
++    IDToIntMapTy symIdToIntMap; ///< map a sym id to an integer metadata
+     ValueToIDMapTy objSymMap;  ///< map a obj reference to its sym id
+     FunToIDMapTy returnSymMap; ///< return map
+     FunToIDMapTy varargSymMap; ///< vararg map
+@@ -220,6 +221,8 @@ public:
+ 
+     bool hasValueNode(const Value* V);
+ 
++    uint32_t getIntNode(const NodeID node);
++    bool hasIntNode(const NodeID node);
+     /// getObject - Return the obj node id refer to the memory object for the
+     /// specified global, heap or alloca instruction according to llvm value.
+     NodeID getObjectNode(const Value* V);
+@@ -281,6 +284,11 @@ public:
+         return varargSymMap;
+     }
+ 
++    inline IDToIntMapTy& symIdToIntSyms()
++    {
++        return symIdToIntMap;
++    }
++
+     NodeID getReturnNode(const Function *func) const
+     {
+         FunToIDMapTy::const_iterator iter =  returnSymMap.find(func);
+@@ -295,6 +303,12 @@ public:
+         return iter->second;
+     }
+ 
++    NodeID getSymIdtoIntNode(const NodeID node) const
++    {
++        IDToIntMapTy::const_iterator iter = symIdToIntMap.find(node);
++        assert(iter!=symIdToIntMap.end() &&"int node not found");
++        return iter->second;
++    }
+     SVFBasicBlock* getSVFBasicBlock(const BasicBlock* bb)
+     {
+         LLVMBB2SVFBBMap::const_iterator it = LLVMBB2SVFBB.find(bb);
+diff --git a/svf-llvm/lib/CHGBuilder.cpp b/svf-llvm/lib/CHGBuilder.cpp
+index 0fe6273b..7339ceae 100644
+--- a/svf-llvm/lib/CHGBuilder.cpp
++++ b/svf-llvm/lib/CHGBuilder.cpp
+@@ -484,7 +484,7 @@ void CHGBuilder::analyzeVTables(const Module &M)
+                                     }
+                                     else
+                                     {
+-                                        assert(false && "alias not function or bitcast");
++                                        // assert(false && "alias not function or bitcast");
+                                     }
+ 
+                                     pure_abstract &= false;
+diff --git a/svf-llvm/lib/LLVMModule.cpp b/svf-llvm/lib/LLVMModule.cpp
+index a36e1a1b..cfcb3283 100644
+--- a/svf-llvm/lib/LLVMModule.cpp
++++ b/svf-llvm/lib/LLVMModule.cpp
+@@ -1059,6 +1059,14 @@ NodeID LLVMModuleSet::getValueNode(const Value *llvm_value)
+         return iter->second;
+     }
+ }
++
++uint32_t LLVMModuleSet::getIntNode(const NodeID node)
++{
++    IDToIntMapTy::const_iterator iter = symIdToIntMap.find(node);
++    assert(iter!=symIdToIntMap.end() &&"int node not found");
++    return iter->second;
++}
++
+ bool LLVMModuleSet::hasValueNode(const Value *val)
+ {
+     if (SVFUtil::isa<ConstantPointerNull, UndefValue>(val))
+@@ -1067,6 +1075,11 @@ bool LLVMModuleSet::hasValueNode(const Value *val)
+         return (valSymMap.find(val) != valSymMap.end());
+ }
+ 
++bool LLVMModuleSet::hasIntNode(const NodeID node)
++{
++    return (symIdToIntMap.find(node) != symIdToIntMap.end());
++}
++
+ NodeID LLVMModuleSet::getObjectNode(const Value *llvm_value)
+ {
+     if (const GlobalVariable* glob = SVFUtil::dyn_cast<GlobalVariable>(llvm_value))
+diff --git a/svf-llvm/lib/SVFIRBuilder.cpp b/svf-llvm/lib/SVFIRBuilder.cpp
+index 9168faed..c5238ef3 100644
+--- a/svf-llvm/lib/SVFIRBuilder.cpp
++++ b/svf-llvm/lib/SVFIRBuilder.cpp
+@@ -587,6 +587,12 @@ void SVFIRBuilder::initialiseNodes()
+         pag->varargFunObjSymMap[funObjVar] = iter->second;
+     }
+ 
++    for(LLVMModuleSet::IDToIntMapTy::iterator iter = llvmModuleSet()->symIdToIntSyms().begin();
++            iter != llvmModuleSet()->symIdToIntSyms().end(); ++iter)
++    {
++        pag->pagsymIdToIntMap[iter->first] = iter->second;
++        // llvm::errs() << "pagsymIdToIntMap[" << iter->first << "] = " << iter->second << "\n";
++    }
+     /// add address edges for constant nodes.
+     for (LLVMModuleSet::ValueToIDMapTy::iterator iter =
+                 llvmModuleSet()->objSyms().begin(); iter != llvmModuleSet()->objSyms().end(); ++iter)
+diff --git a/svf-llvm/lib/SymbolTableBuilder.cpp b/svf-llvm/lib/SymbolTableBuilder.cpp
+index 4415601a..000abcce 100644
+--- a/svf-llvm/lib/SymbolTableBuilder.cpp
++++ b/svf-llvm/lib/SymbolTableBuilder.cpp
+@@ -33,6 +33,7 @@
+ #include "SVF-LLVM/CppUtil.h"
+ #include "SVF-LLVM/GEPTypeBridgeIterator.h" // include bridge_gep_iterator
+ #include "SVF-LLVM/LLVMUtil.h"
++#include "llvm/IR/Metadata.h"
+ #include "SVF-LLVM/SymbolTableBuilder.h"
+ #include "Util/NodeIDAllocator.h"
+ #include "Util/Options.h"
+@@ -311,6 +312,21 @@ void SymbolTableBuilder::collectVal(const Value* val)
+         // create val sym and sym type
+         NodeID id = NodeIDAllocator::get()->allocateValueId();
+         llvmModuleSet()->valSymMap.insert(std::make_pair(val, id));
++        if(auto *I = SVFUtil::dyn_cast<Instruction>(val)){
++            if(llvm::isa<LoadInst>(I) || llvm::isa<StoreInst>(I)){
++                //llvm::errs() << "Instruction: " << *I << "\n";
++                unsigned MemIDKind = I->getContext().getMDKindID("mem_id");
++                if (MDNode *N = I->getMetadata(MemIDKind)) {
++                    if (ConstantInt *CI = llvm::mdconst::dyn_extract<ConstantInt>(N->getOperand(1))) {
++                        int32_t MemID = CI->getSExtValue();
++                        llvmModuleSet()->symIdToIntMap[id] = MemID;
++                    }
++                }else{
++                    llvmModuleSet()->symIdToIntMap[id] = -1;
++                }
++            }
++
++        }
+         DBOUT(DMemModel,
+               outs() << "create a new value sym " << id << "\n");
+         ///  handle global constant expression here
+diff --git a/svf-llvm/tools/CMakeLists.txt b/svf-llvm/tools/CMakeLists.txt
+index 8c3ba353..bfe4c8ad 100644
+--- a/svf-llvm/tools/CMakeLists.txt
++++ b/svf-llvm/tools/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ add_subdirectory(SABER)
+ add_subdirectory(WPA)
+ add_subdirectory(Example)
++add_subdirectory(Parse)
+ add_subdirectory(DDA)
+ add_subdirectory(MTA)
+ add_subdirectory(CFL)
+@@ -16,6 +17,7 @@ set(ALL_TOOLS
+     saber
+     svf-ex
+     wpa
++    parse
+ )
+ 
+ foreach(_tool IN LISTS ALL_TOOLS)
+diff --git a/svf/CMakeLists.txt b/svf/CMakeLists.txt
+index 04d9dbc0..aaade6d9 100644
+--- a/svf/CMakeLists.txt
++++ b/svf/CMakeLists.txt
+@@ -4,6 +4,36 @@ add_library(SvfCore)
+ # Inherit compiler & linker options by publically linking against the interface library
+ target_link_libraries(SvfCore PUBLIC SvfFlags)
+ 
++# Find SQLite3
++find_package(SQLite3 REQUIRED)
++
++# Link SQLite to SvfCore and expose headers for sources like WPAPass.cpp
++target_link_libraries(SvfCore PUBLIC ${SQLite3_LIBRARIES})
++target_include_directories(SvfCore PRIVATE ${SQLite3_INCLUDE_DIRS})
++
++# target_compile_options(SvfCore PRIVATE -fsanitize=address -g)
++# target_link_options(SvfCore PRIVATE -fsanitize=address)
++  
++# Find fmt (for -lfmt)
++find_library(FMT_LIBRARY fmt
++    PATHS /usr/lib /usr/local/lib /usr/lib/x86_64-linux-gnu
++    DOC "fmt formatting library"
++)
++
++if(NOT FMT_LIBRARY)
++    message(FATAL_ERROR "fmt library not found. Please install libfmt-dev")
++endif()
++
++# Link fmt to SvfCore
++target_link_libraries(SvfCore PUBLIC ${FMT_LIBRARY})
++
++# Find PostgreSQL (libpq)
++find_package(PostgreSQL REQUIRED)
++
++# Link PostgreSQL client library and expose headers for sources like WPAPass.cpp
++target_link_libraries(SvfCore PUBLIC ${PostgreSQL_LIBRARIES})
++target_include_directories(SvfCore PRIVATE ${PostgreSQL_INCLUDE_DIRS})
++
+ # Gather & set all of the core library's source files by globbing all .h and .cpp files (recursively)
+ file(GLOB_RECURSE SVF_CORE_HEADERS ${CMAKE_CURRENT_LIST_DIR}/include/*.h)
+ file(GLOB_RECURSE SVF_CORE_SOURCES ${CMAKE_CURRENT_LIST_DIR}/lib/*.cpp)
+diff --git a/svf/include/Graphs/IRGraph.h b/svf/include/Graphs/IRGraph.h
+index 7db9232a..bbc65999 100644
+--- a/svf/include/Graphs/IRGraph.h
++++ b/svf/include/Graphs/IRGraph.h
+@@ -80,12 +80,16 @@ public:
+ 
+     /// struct type to struct info map
+     typedef Set<const SVFType*> SVFTypeSet;
++
++    /// node to int map
++    typedef OrderedMap<NodeID, uint32_t> PAGIDToIntMapTy;
+     //@}
+ 
+ private:
+     FunObjVarToIDMapTy returnFunObjSymMap; ///< return map
+     FunObjVarToIDMapTy varargFunObjSymMap; ///< vararg map
+     IDToTypeInfoMapTy objTypeInfoMap;       ///< map a memory sym id to its obj
++    PAGIDToIntMapTy pagsymIdToIntMap;        ///< map a sym id to its int value
+ 
+     /// (owned) All SVF Types
+     /// Every type T is mapped to StInfo
+@@ -108,6 +112,7 @@ public:
+ protected:
+     SVFStmt::KindToSVFStmtMapTy KindToSVFStmtSetMap; ///< SVFIR edge map containing all PAGEdges
+     SVFStmt::KindToSVFStmtMapTy KindToPTASVFStmtSetMap; ///< SVFIR edge map containing only pointer-related edges, i.e., both LHS and RHS are of pointer type
++    SVFStmt::IntToSVFStmtSetMapTy IntToPTASVFStmtSetMap; ///< SVFIR edge map containing only pointer-related edges, i.e., both LHS and RHS are of pointer type, and the second operand is an integer
+     bool fromFile; ///< Whether the SVFIR is built according to user specified data from a txt file
+     NodeID nodeNumAfterPAGBuild; ///< initial node number after building SVFIR, excluding later added nodes, e.g., gepobj nodes
+     u32_t totalPTAPAGEdge;
+@@ -229,6 +234,10 @@ public:
+         return varargFunObjSymMap;
+     }
+ 
++    inline PAGIDToIntMapTy& symIdToIntSyms()
++    {
++        return pagsymIdToIntMap;
++    }
+     //@}
+ 
+     inline ObjTypeInfo* getObjTypeInfo(NodeID id) const
+@@ -244,6 +253,8 @@ public:
+     /// getVarargNode - Return the unique node representing the variadic argument of a variadic function.
+     NodeID getVarargNode(const FunObjVar*func) const;
+ 
++    uint32_t getSymIdtoIntNode(const NodeID node) const;
++
+     inline NodeID getBlackHoleNode() const
+     {
+         return blackholeSymID();
+diff --git a/svf/include/SVFIR/SVFStatements.h b/svf/include/SVFIR/SVFStatements.h
+index 98376978..82bd7b9c 100644
+--- a/svf/include/SVFIR/SVFStatements.h
++++ b/svf/include/SVFIR/SVFStatements.h
+@@ -213,6 +213,7 @@ public:
+ 
+     typedef GenericNode<SVFVar,SVFStmt>::GEdgeSetTy SVFStmtSetTy;
+     typedef Map<EdgeID, SVFStmtSetTy> PAGEdgeToSetMapTy;
++    typedef Map<uint32_t, SVFStmtSetTy> IntToSVFStmtSetMapTy;
+     typedef PAGEdgeToSetMapTy KindToSVFStmtMapTy;
+     typedef SVFStmtSetTy PAGEdgeSetTy;
+ 
+diff --git a/svf/include/WPA/WPAPass.h b/svf/include/WPA/WPAPass.h
+index 09c663d9..008f532d 100644
+--- a/svf/include/WPA/WPAPass.h
++++ b/svf/include/WPA/WPAPass.h
+@@ -43,6 +43,7 @@ namespace SVF
+ {
+ 
+ class SVFG;
++class SVFModule;
+ 
+ /*!
+  * Whole program pointer analysis.
+@@ -78,7 +79,13 @@ public:
+     virtual const PointsTo& getPts(NodeID var);
+ 
+     /// Print all alias pairs
+-    virtual void PrintAliasPairs(PointerAnalysis* pta);
++    virtual void PrintAliasPairs(PointerAnalysis* pta, SVFG* svfg);
++
++    /// Add load/store pointer alias information to database
++    virtual void addLoadStoreAliasInfoToDatabase(PointerAnalysis* pta, SVFG* svfg);
++
++    /// Perform interprocedural analysis between memory operations and call instructions
++    // virtual void performInterproceduralMemoryCallAnalysis(PointerAnalysis* pta, SVFG* svfg, const std::string& outputPrefix);
+ 
+     /// Interface of mod-ref analysis to determine whether a CallSite instruction can mod or ref any memory location
+     virtual ModRefInfo getModRefInfo(const CallICFGNode* callInst);
+@@ -88,7 +95,8 @@ public:
+     // {
+     //     return getModRefInfo(callInst, Loc.Ptr);
+     // }
+-
++    /// Interface of mod-ref analysis to determine whether a CallSite instruction can mod or ref a specific memory location, given Location infos
++    // virtual inline ModRefInfo getModRefInfo(const CallICFGNode* callInst, const SVFValue* Loc);
+     /// Interface of mod-ref analysis between two CallSite instructions
+     virtual ModRefInfo getModRefInfo(const CallICFGNode* callInst1, const CallICFGNode* callInst2);
+ 
+@@ -103,8 +111,20 @@ public:
+ 
+ private:
+     /// Create pointer analysis according to specified kind and analyze the module.
++    struct TestRow {
++    std::string ptr_ptr_func;
++    std::string aa;
++    };
++    struct Row {
++    int table_id;
++    std::string ptr_ptr_func;
++    std::string aa;
++    };
+     void runPointerAnalysis(SVFIR* pag, u32_t kind);
+-
++    void bulkInsertNewTests(const std::string& tableName, const std::vector<TestRow>& data, int batchSize = 100);
++    void CreateMultipleTables(const std::string& baseTableName, const std::vector<TestRow>& data, int batchSize = 100);
++    // void bulkInsertPostgres(const char* conninfo, const std::string& tableName, const std::vector<TestRow>& data, int batchSize = 100);
++    // void createMultipleTablesPostgres(const std::string& baseTableName, const std::vector<TestRow>& data, int batchSizePerTable, int batchSizeInsert, const char* conninfo);
+     PTAVector ptaVector;	///< all pointer analysis to be executed.
+     PointerAnalysis* _pta;	///<  pointer analysis to be executed.
+     SVFG* _svfg;  ///< svfg generated through -ander pointer analysis
+diff --git a/svf/lib/Graphs/IRGraph.cpp b/svf/lib/Graphs/IRGraph.cpp
+index 497ddfd7..bbc97e60 100644
+--- a/svf/lib/Graphs/IRGraph.cpp
++++ b/svf/lib/Graphs/IRGraph.cpp
+@@ -70,6 +70,20 @@ NodeID IRGraph::getVarargNode(const FunObjVar *func) const
+     assert(iter!=varargFunObjSymMap.end() && "vararg sym not found");
+     return iter->second;
+ }
++
++uint32_t IRGraph::getSymIdtoIntNode(const NodeID node) const
++{
++    //check it is empty?
++    if (pagsymIdToIntMap.empty())
++    { 
++        assert(false && "pagsymIdToIntMap is empty, please check if the mem_id is annotated in the IR");
++    }
++    PAGIDToIntMapTy::const_iterator iter = pagsymIdToIntMap.find(node);
++    // outs() << "getSymIdtoIntNode: node = " << node << " metadata = " << iter->second << "\n";
++    // assert(iter!=pagsymIdToIntMap.end() &&"int node not found");
++    return iter->second;
++}
++
+ void IRGraph::printFlattenFields(const SVFType *type)
+ {
+     if (const SVFArrayType* at = SVFUtil::dyn_cast<SVFArrayType>(type))
+diff --git a/svf/lib/Util/Options.cpp b/svf/lib/Util/Options.cpp
+index 4267f645..ebd382cb 100644
+--- a/svf/lib/Util/Options.cpp
++++ b/svf/lib/Util/Options.cpp
+@@ -236,7 +236,7 @@ const Option<bool> Options::PTSAllPrint(
+ const Option<bool> Options::PStat(
+     "stat",
+     "Statistic for Pointer analysis",
+-    true
++    false
+ );
+ 
+ const Option<u32_t> Options::StatBudget(
+diff --git a/svf/lib/WPA/WPAPass.cpp b/svf/lib/WPA/WPAPass.cpp
+index 71aac323..16958dd4 100644
+--- a/svf/lib/WPA/WPAPass.cpp
++++ b/svf/lib/WPA/WPAPass.cpp
+@@ -34,6 +34,7 @@
+ 
+ 
+ #include "Util/Options.h"
++#include "Util/SVFUtil.h"
+ #include "MemoryModel/PointerAnalysisImpl.h"
+ #include "WPA/WPAPass.h"
+ #include "WPA/Andersen.h"
+@@ -42,9 +43,40 @@
+ #include "WPA/VersionedFlowSensitive.h"
+ #include "WPA/TypeAnalysis.h"
+ #include "WPA/Steensgaard.h"
+-
++#include <fstream>
++#include <string>
++#include <memory>
++#include <iostream>
++#include <sstream>
++#include <regex>
++#include <algorithm>
++#include <chrono>
++#include <charconv>
++#include <cctype>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <omp.h>
++#include <sqlite3.h>
++#include <vector>
++#include <set>
++#include <thread>
++#include <omp.h>
++#include <condition_variable>
++#include <mutex>
++#include <queue>
+ using namespace SVF;
+-
++#define MEM_OP_ALIAS
++// #define INTERPROCEDURAL_MEM_CALL_ALIAS
++// #define PRINT_DEBUG_INFO
++#define WRITE_TO_DB
++// #define WRITE_LOAD_LOAD_ALIAS_TO_DB
++// #define LOG_compile_time
++// #define PRINT_CALL_DEBUG_INFO
++// #define FILE_Write
++// #define USE_POSTGRESQL
++// #define USE_MYSQL
++// #define DEFAULT_SVF
+ char WPAPass::ID = 0;
+ 
+ /*!
+@@ -123,15 +155,185 @@ void WPAPass::runPointerAnalysis(SVFIR* pag, u32_t kind)
+         /// support mod-ref queries only for -ander
+         if (Options::PASelected(PointerAnalysis::AndersenWaveDiff_WPA))
+             _svfg = svfg;
++        if (Options::PrintAliases())
++        {            
++            PrintAliasPairs(_pta, svfg);
++        }
++    }
++    else
++    {
++        // If SVFG is not enabled, still call PrintAliasPairs but with nullptr SVFG
++        if (Options::PrintAliases())
++        {
++            // std::cout << "Warning: SVFG is not enabled, printing alias pairs without context sensitivity.\n";            
++            PrintAliasPairs(_pta, nullptr);
++        }
+     }
+ 
+-    if (Options::PrintAliases())
+-        PrintAliasPairs(_pta);
+ }
+ 
+-void WPAPass::PrintAliasPairs(PointerAnalysis* pta)
++void checkSqlite(const char* context, int rc, sqlite3* db)
+ {
+-    SVFIR* pag = pta->getPAG();
++    if (rc == SQLITE_OK || rc == SQLITE_DONE || rc == SQLITE_ROW)
++        return;
++
++    std::cerr << context << " failed (rc=" << rc << "): "
++              << sqlite3_errstr(rc) << '\n';
++
++    if (db)
++    {
++        std::cerr << "SQLite message: "
++                  << sqlite3_errmsg(db) << '\n';
++    }
++
++    assert(false && "SQLite operation failed");
++}
++
++std::string getSqliteDbPath(const std::string& baseFilename)
++{
++    const char* envPath = std::getenv("SVF_SQLITE_DB");
++    std::string dbPath = envPath ? envPath : "";
++    if (dbPath.empty())
++    {
++        dbPath = baseFilename.empty() ? "svf_aliases.sqlite3" : (baseFilename + ".sqlite3");
++    }
++    return dbPath;
++}
++
++std::string escapeSqlIdentifier(const std::string& identifier)
++{
++    std::string escaped;
++    escaped.reserve(identifier.size() + 2);
++    escaped.push_back('"');
++    for (char ch : identifier)
++    {
++        if (ch == '"')
++        {
++            escaped.push_back('"');
++        }
++        escaped.push_back(ch);
++    }
++    escaped.push_back('"');
++    return escaped;
++}
++
++std::string quoteIdentifier(const std::string& s)
++{
++    std::string out = "\"";
++    for (char c : s)
++    {
++        if (c == '"')
++            out += "\"\"";
++        else
++            out += c;
++    }
++    out += '"';
++    return out;
++}
++
++// Extract metadata unique ID from instruction string representation
++// Looks for patterns like "!mem_id4" where "4" is the metadata ID we want to extract
++int extractMetadataId(const SVFStmt* stmt) {
++    // Get the string representation of the statement
++    std::string stmtStr = stmt->toString();
++    std::string metadataName = "mem_ide";
++    // Look for the metadata pattern: !metadataName followed by digits
++    // Example: "!mem_id4" where "4" is the unique ID we want to extract
++    std::string pattern = "!" + metadataName;
++    size_t pos = stmtStr.find(pattern);
++    if (pos == std::string::npos) {
++        // No metadata found
++        return -1;
++    }
++    
++    // Extract the LLVM metadata ID (e.g., "4" from "!mem_id4")
++    size_t numberStart = pos + pattern.length();
++    size_t numberEnd = numberStart;
++    
++    // Make sure we have digits after the pattern
++    while (numberEnd < stmtStr.length() && std::isdigit(stmtStr[numberEnd])) {
++        numberEnd++;
++    }
++    
++    if (numberEnd == numberStart) {
++        // No number found after the pattern
++        return -1;
++    }
++    
++    int llvmMetadataId = std::stoi(stmtStr.substr(numberStart, numberEnd - numberStart));
++
++    // If not found in cache, return the direct metadata ID
++    // This handles cases where the metadata ID is used directly without mapping
++    #ifdef PRINT_DEBUG_INFO
++    std::cout << "found for metadata ID " << llvmMetadataId << std::endl;
++    #endif
++    if( llvmMetadataId == -1 ) {
++        #ifdef PRINT_DEBUG_INFO
++        std::cout << "No metadata ID found in statement: " << stmtStr << std::endl;
++        #endif
++        assert(false && "No metadata ID found in statement");
++        return -1;
++    }
++    #ifdef PRINT_DEBUG_INFO
++    std::cout << "mapping found for metadata ID " << llvmMetadataId << ", using direct ID" << std::endl;
++    #endif
++    return llvmMetadataId;
++}
++
++// Extract metadata unique ID from instruction string representation
++// Looks for patterns like "!call_id4" where "4" is the metadata ID we want to extract
++int extractCallMetadataId(const CallICFGNode* call, const std::string& metadataName) {
++    // Get the string representation of the statement
++    std::string callStr = call->toString();
++    
++    // Look for the metadata pattern: !metadataName followed by digits
++    // Example: "!mem_id4" where "4" is the unique ID we want to extract
++    std::string pattern = "!" + metadataName;
++    size_t pos = callStr.find(pattern);
++    if (pos == std::string::npos) {
++        // No metadata found
++        return -1;
++    }
++    
++    // Extract the LLVM metadata ID (e.g., "4" from "!mem_id4")
++    size_t numberStart = pos + pattern.length();
++    size_t numberEnd = numberStart;
++    
++    // Make sure we have digits after the pattern
++    while (numberEnd < callStr.length() && std::isdigit(callStr[numberEnd])) {
++        numberEnd++;
++    }
++    
++    if (numberEnd == numberStart) {
++        // No number found after the pattern
++        return -1;
++    }
++
++    int llvmMetadataId = std::stoi(callStr.substr(numberStart, numberEnd - numberStart));
++
++    // If not found in cache, return the direct metadata ID
++    // This handles cases where the metadata ID is used directly without mapping
++    #ifdef PRINT_DEBUG_INFO
++    std::cout << "found for metadata ID " << llvmMetadataId << std::endl;
++    #endif
++    if( llvmMetadataId == -1 ) {
++        #ifdef PRINT_DEBUG_INFO
++        std::cout << "No metadata ID found in statement: " << callStr << std::endl;
++        #endif
++        assert(false && "No metadata ID found in statement");
++        return -1;
++    }
++    #ifdef PRINT_DEBUG_INFO
++    std::cout << "mapping found for metadata ID " << llvmMetadataId << ", using direct ID" << std::endl;
++    #endif
++    return llvmMetadataId;
++}
++
++void WPAPass::PrintAliasPairs(PointerAnalysis* pta, SVFG* svfg)
++{
++    // SVFIR* pag = pta->getPAG();
++    #ifdef DEFAULT_SVF
++    // Use the passed SVFG parameter instead of assigning to member variable
+     for (SVFIR::iterator lit = pag->begin(), elit = pag->end(); lit != elit; ++lit)
+     {
+         PAGNode* node1 = lit->second;
+@@ -143,16 +345,530 @@ void WPAPass::PrintAliasPairs(PointerAnalysis* pta)
+                 continue;
+             const FunObjVar* fun1 = node1->getFunction();
+             const FunObjVar* fun2 = node2->getFunction();
++            // std::cout << "Dump" << std::endl;
++            // node1->dump();
++            // node2->dump();
+             AliasResult result = pta->alias(node1->getId(), node2->getId());
+-            SVFUtil::outs()	<< (result == AliasResult::NoAlias ? "NoAlias" : "MayAlias")
+-                            << " var" << node1->getId() << "[" << node1->getName()
+-                            << "@" << (fun1==nullptr?"":fun1->getName()) << "] --"
+-                            << " var" << node2->getId() << "[" << node2->getName()
+-                            << "@" << (fun2==nullptr?"":fun2->getName()) << "]\n";
++            // Write to both file and stdout
++            std::string aliasLine = (result == AliasResult::NoAlias ? "NoAlias" : "MayAlias")
++                            + std::string(" var") + std::to_string(node1->getId()) + "[" + node1->getName()
++                            + "@" + (fun1==nullptr?"":fun1->getName()) + "] --"
++                            + " var" + std::to_string(node2->getId()) + "[" + node2->getName()
++                            + "@" + (fun2==nullptr?"":fun2->getName()) + "]\n";
++            //aliasFile << aliasLine;
++            SVFUtil::outs() << aliasLine;
++            //std::string key = "&" + registerName_1 + "@" + (fun1==nullptr?"":fun1->getName()) + "&" + registerName_2 + "@" + (fun2==nullptr?"":fun2->getName());
++            //data.push_back({key, (result == AliasResult::NoAlias ? "NoAlias" : "MayAlias")});
+         }
+     }
++    #endif
++    #ifdef MEM_OP_ALIAS
++    // Add load/store pointers alias information to database
++    // std::cout << "Adding load/store pointers alias information to database...\n";
++    addLoadStoreAliasInfoToDatabase(pta, svfg);
++    #endif
++    // Perform interprocedural analysis between memory operations and call instructions
++    //bulkInsertNewTests(baseFilename, data);
++}
++
++const size_t BUFFER_SIZE = 1 << 20;   // 1 MB
++const int NUM_ROWS = 10000000;
++
++//write a function to add load/store pointers, alias information to a database
++
++// ---- Example struct for alias results ----
++struct AliasEntry {
++    uint64_t pair;
++    uint8_t aliasValue;
++};
++
++inline uint64_t pack(uint32_t a, uint32_t b)
++{
++    return (static_cast<uint64_t>(a) << 32) | b;
+ }
+ 
++void WPAPass::addLoadStoreAliasInfoToDatabase(PointerAnalysis* pta, SVFG* svfg) {
++    // omp_set_num_threads(1);
++    #ifdef LOG_compile_time
++    const auto buildDatabaseStart = std::chrono::steady_clock::now();
++    #endif
++
++    std::cout << "Adding load/store pointers alias information to database...\n";
++    SVFIR* pag = pta->getPAG();
++    int AliasCount_ll = 0;
++    int AliasCount_ss = 0;
++    int AliasCount_ls = 0;
++    int totalAliasCount = 0; 
++    constexpr size_t BATCH = 500000;
++    constexpr size_t COMMIT_ROWS = 5000000;
++
++    std::mutex queueMutex;
++    std::condition_variable queueCV;
++
++    std::queue<std::vector<AliasEntry>> queue;
++
++    bool done = false;
++    // Use the passed SVFG parameter
++    // No need to assign to _svfg member variable here   
++    // Get the input filename from module identifier
++    std::string moduleId = pag->getModuleIdentifier();
++    
++    // Extract filename without path and extension, add suffix
++    std::string baseFilename = moduleId;
++    size_t lastSlash = baseFilename.find_last_of("/\\");
++    if (lastSlash != std::string::npos) {
++        baseFilename = baseFilename.substr(lastSlash + 1);
++    }
++    
++    // Remove file extension (.ll, .bc, etc.)
++    size_t lastDot = baseFilename.find_last_of(".");
++    if (lastDot != std::string::npos) {
++        baseFilename = baseFilename.substr(0, lastDot);
++    }
++    
++    std::string suffix = "_onnx_re_O3_unroll_O3_annotated";
++    if (baseFilename.size() >= suffix.size() && baseFilename.compare(baseFilename.size() - suffix.size(), suffix.size(), suffix) == 0) {
++        baseFilename.erase(baseFilename.size() - suffix.size());
++    }
++    std::regex ihen("-");
++    std::regex suffix2("_OR3_unroll_O3");
++    std::regex annotation("_annotated");
++    baseFilename = std::regex_replace(baseFilename, annotation, "");
++    baseFilename = std::regex_replace(baseFilename, ihen, "__");
++    baseFilename = std::regex_replace(baseFilename, suffix2, "");
++    std::replace(baseFilename.begin(), baseFilename.end(), '.', '_');
++    // std::vector<WPAPass::Row> data;
++    // Collect load and store pointer nodes separately
++    struct LoadpointersWithMetadata
++    {
++        const SVFStmt* node;
++        uint32_t metadataId;
++        NodeID rhsVarId; // Store the right-hand side variable ID for load statements
++        NodeID nodeId; // Store the node ID for load statements
++        
++        // // Comparison operator for std::set
++        bool operator<(const LoadpointersWithMetadata& other) const {
++            if (node != other.node) {
++                return node < other.node;
++            }
++            return metadataId < other.metadataId;
++        }
++        
++        // Equality operator for find operations
++        bool operator==(const LoadpointersWithMetadata& other) const {
++            return node == other.node && metadataId == other.metadataId;
++        }
++    };
++    struct StorePointersWithMetadata
++    {
++        const SVFStmt* node;
++        uint32_t metadataId;
++        NodeID lhsVarId; // Store the left-hand side variable ID for store statements
++        NodeID nodeId; // Store the node ID for store statements
++
++        // Comparison operator for std::set
++        bool operator<(const StorePointersWithMetadata& other) const {
++            if (node != other.node) {
++                return node < other.node;
++            }
++            return metadataId < other.metadataId;
++        }
++        
++        // Equality operator for find operations
++        bool operator==(const StorePointersWithMetadata& other) const {
++            return node == other.node && metadataId == other.metadataId;
++        }
++    };
++    std::set<LoadpointersWithMetadata> loads;
++    std::set<StorePointersWithMetadata> stores;
++    std::set<uint32_t> uniqueMetadataIds; // To store unique metadata IDs
++    int totalLoadPointers = 0;
++    int totalStorePointers = 0;
++    // Add symbols for all of the functions and the instructions in them.
++    for (const auto& item : *PAG::getPAG()->getCallGraph())
++    {
++        const FunObjVar* F = item.second->getFunction();
++        // collect and create symbols inside the function body
++        for (auto it : *F)
++        {
++            const SVFBasicBlock* svfbb = it.second;
++            for (const ICFGNode* icfgNode : svfbb->getICFGNodeList())
++            {
++                for(const SVFStmt* stmt : pag->getSVFStmtList(icfgNode))
++                {
++                    if (const LoadStmt* l = SVFUtil::dyn_cast<LoadStmt>(stmt))
++                    {
++                        totalLoadPointers++;
++                        uint32_t metadataId = extractMetadataId(stmt);
++                        if(uniqueMetadataIds.find(metadataId) == uniqueMetadataIds.end()) {
++                            uniqueMetadataIds.insert(metadataId);
++                        }else{
++                            continue; // Skip if metadata ID is already processed
++                        }
++                        pta->alias(l->getRHSVarID(), l->getRHSVarID());
++                        // const SVFVar* lvar = l->getValue();
++                        // lvar->getId(); // Ensure the variable has an ID assigned
++                        // SVF::SVFUtil::outs() << "Get val: " << l->getValue()->toString() << "\n";
++                        // SVF::SVFUtil::outs() << "Get val ID: " << l->getValue()->getId() << "\n";
++                        #ifdef PRINT_DEBUG_INFO
++                        std::cout << "Processing load statement: " << stmt->toString() << ", extracted metadata ID: " << metadataId << std::endl;
++                        #endif
++                        if(metadataId == static_cast<uint32_t>(-1)) {
++                            #ifdef PRINT_DEBUG_INFO
++                            std::cout << "Failed to extract metadata ID from load statement: " << stmt->toString() << std::endl;
++                            #endif
++                            // l->toString(); // For debugging: print the statement that failed to extract metadata
++                            // assert(false && "Failed to extract metadata ID from load statement");
++                            continue; // Skip if no metadata ID found
++                        }
++                        loads.insert(LoadpointersWithMetadata{l, metadataId, l->getRHSVarID(), l->getValue()->getId()});
++                    }
++                    else if (const StoreStmt* s = SVFUtil::dyn_cast<StoreStmt>(stmt))
++                    {
++                        totalStorePointers++;
++                        uint32_t metadataId = extractMetadataId(stmt);
++                        if(uniqueMetadataIds.find(metadataId) == uniqueMetadataIds.end()) {
++                            uniqueMetadataIds.insert(metadataId);
++                        }else{
++                            continue; // Skip if metadata ID is already processed
++                        }
++                        pta->alias(s->getLHSVarID(), s->getLHSVarID());
++                        #ifdef PRINT_DEBUG_INFO
++                        std::cout << "Processing store statement: " << stmt->toString() << ", extracted metadata ID: " << metadataId << std::endl;
++                        #endif
++                        if(metadataId == static_cast<uint32_t>(-1)) {
++                            #ifdef PRINT_DEBUG_INFO
++                            s->toString(); // For debugging: print the statement that failed to extract metadata
++                            // assert(false && "Failed to extract metadata ID from store statement");
++                            std::cout << "Failed to extract metadata ID from store statement: " << stmt->toString() << std::endl;
++                            #endif
++                            continue; // Skip if no metadata ID found
++                        }
++                        stores.insert(StorePointersWithMetadata{s, metadataId, s->getLHSVarID(), s->getValue()->getId()});
++                    }
++                }
++            }
++        }
++    }
++    
++    std::cout << "Finished collecting load/store pointers with metadata\n";
++    std::vector<StorePointersWithMetadata> storePointersVec(stores.begin(), stores.end());
++    std::vector<LoadpointersWithMetadata> loadPointersVec(loads.begin(), loads.end());
++    std::cout << " Total load pointers: " << totalLoadPointers << "\n";
++    std::cout << " Total store pointers: " << totalStorePointers << "\n";
++    std::cout << omp_get_max_threads() << '\n';
++
++    if(uniqueMetadataIds.size() == 1) {
++        std::cout << "No load/store pointers found, skipping database write.\n";
++        return;
++    }
++    // Write the collected rows to SQLite using a single transaction and prepared statements.
++    const std::string sqliteDbPath = getSqliteDbPath(baseFilename);
++    sqlite3* conn = nullptr;
++    int rc = sqlite3_open_v2(sqliteDbPath.c_str(), &conn, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
++    checkSqlite("sqlite3_open_v2", rc, conn);
++    // std::cout << "DB: " << sqlite3_db_filename(conn, "main") << '\n';
++    const std::string pragmaSql = "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-200000;";
++    char* errMsg = nullptr;
++    rc = sqlite3_exec(conn, pragmaSql.c_str(), nullptr, nullptr, &errMsg);
++    if (rc != SQLITE_OK) {
++        std::cerr << "PRAGMA setup failed: " << errMsg << std::endl;
++        sqlite3_free(errMsg);
++        sqlite3_close(conn);
++        assert(false && "SQLite PRAGMA setup failed");
++    }
++
++    const std::string tableName = escapeSqlIdentifier(baseFilename);
++    
++    const std::string createTable = "CREATE TABLE IF NOT EXISTS " + tableName +
++                                    " (pair INTEGER PRIMARY KEY, alias_value INTEGER NOT NULL);";
++    std::cout << createTable << '\n';
++    rc = sqlite3_exec(conn, createTable.c_str(), nullptr, nullptr, &errMsg);
++    if (rc != SQLITE_OK) {
++        std::cerr << "CREATE TABLE failed: " << errMsg << std::endl;
++        sqlite3_free(errMsg);
++        sqlite3_close(conn);
++        assert(false && "SQLite table creation failed");
++    }
++
++    rc = sqlite3_exec(conn, "BEGIN IMMEDIATE", nullptr, nullptr, &errMsg);
++    if (rc != SQLITE_OK) {
++        std::cerr << "BEGIN IMMEDIATE failed: " << errMsg << std::endl;
++        sqlite3_free(errMsg);
++        sqlite3_close(conn);
++        assert(false && "SQLite transaction start failed");
++    }
++
++    std::thread writer([&]
++    {
++        const std::string insertSql =
++            "INSERT INTO " + tableName +
++            " (pair, alias_value) VALUES (?, ?);";
++
++        sqlite3_exec(conn, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr);
++
++        sqlite3_stmt* stmt = nullptr;
++        checkSqlite(
++            "prepare",
++            sqlite3_prepare_v2(conn, insertSql.c_str(), -1, &stmt, nullptr),
++            conn);
++
++        size_t rowsSinceCommit = 0;
++
++        while (true)
++        {
++            std::vector<AliasEntry> batch;
++
++            {
++                std::unique_lock lock(queueMutex);
++
++                queueCV.wait(lock, [&]
++                {
++                    return done || !queue.empty();
++                });
++
++                if (queue.empty())
++                {
++                    if (done)
++                        break;
++
++                    continue;
++                }
++
++                batch = std::move(queue.front());
++                queue.pop();
++            }
++
++            for (const auto& row : batch)
++            {
++                // sqlite3_bind_int(stmt, 1, row.maxId);
++                // sqlite3_bind_int(stmt, 2, row.minId);
++                sqlite3_bind_int64(stmt,1,static_cast<sqlite3_int64>(row.pair));
++                sqlite3_bind_int(stmt, 2, row.aliasValue);
++
++                // checkSqlite("step", sqlite3_step(stmt), conn);
++            int rc = sqlite3_step(stmt);
++
++            if (rc == SQLITE_CONSTRAINT)
++            {
++                uint32_t maxId = row.pair >> 32;
++                uint32_t minId = static_cast<uint32_t>(row.pair);
++
++                std::cerr
++                    << "Duplicate pair: "
++                    << maxId
++                    << ", "
++                    << minId
++                    << '\n';
++
++                std::cerr << sqlite3_errmsg(conn) << '\n';
++            }
++
++            checkSqlite("step", rc, conn);
++                sqlite3_reset(stmt);
++                sqlite3_clear_bindings(stmt);
++            }
++
++            rowsSinceCommit += batch.size();
++
++            if (rowsSinceCommit >= COMMIT_ROWS)
++            {
++                sqlite3_exec(conn, "COMMIT;", nullptr, nullptr, nullptr);
++                sqlite3_exec(conn, "BEGIN IMMEDIATE;", nullptr, nullptr, nullptr);
++
++                rowsSinceCommit = 0;
++            }
++        }
++
++        sqlite3_finalize(stmt);
++
++        sqlite3_exec(conn, "COMMIT;", nullptr, nullptr, nullptr);
++    });
++
++    auto enqueueRows = [&](std::vector<AliasEntry>& rows)
++    {
++        if (rows.empty())
++        {
++            return;
++        }
++
++        {
++            std::lock_guard lock(queueMutex);
++            queue.push(std::move(rows));
++        }
++
++        queueCV.notify_one();
++    };
++
++    auto collectAliasRows = [&](const auto& leftVec,
++                                const auto& rightVec,
++                                const char* label,
++                                auto&& pairPredicate,
++                                auto&& leftVarId,
++                                auto&& rightVarId,
++                                auto&& leftNodeId,
++                                auto&& rightNodeId,
++                                int& noAliasCount)
++    {
++        std::cout << label << '\n';
++
++        #pragma omp parallel
++        {
++            std::vector<AliasEntry> localRows;
++            AliasResult result;
++            localRows.reserve(BATCH);
++            int localAliasCount = 0;
++            #pragma omp for schedule(dynamic, 8)
++            for (size_t i = 0; i < leftVec.size(); ++i)
++            {
++                for (size_t j = 0; j < rightVec.size(); ++j)
++                {
++                    if (!pairPredicate(i, j))
++                    {
++                        continue;
++                    }
++
++                    const auto& leftItem = leftVec[i];
++                    const auto& rightItem = rightVec[j];
++                    #pragma omp critical
++                    {
++                        result = pta->alias(leftVarId(leftItem), rightVarId(rightItem));
++                    }
++                    // uint32_t leftMetadataId = leftItem.metadataId;
++                    // uint32_t rightMetadataId = rightItem.metadataId;
++                    uint32_t leftMetadataId = pag->getSymIdtoIntNode(leftNodeId(leftItem));
++                    uint32_t rightMetadataId = pag->getSymIdtoIntNode(rightNodeId(rightItem));
++                    if (leftMetadataId != leftItem.metadataId ||
++                        rightMetadataId != rightItem.metadataId)
++                    {
++                        // SVF::SVFUtil::outs() << "Metadata ID mismatch: leftVarId=" << leftMetadataId
++                        //            << ", rightVarId=" << rightMetadataId
++                        //            << ", left metadataId=" << leftItem.metadataId
++                        //            << ", right metadataId=" << rightItem.metadataId
++                        //            << "\n";
++                        assert(false && "Metadata ID mismatch with LLVMModuleSet");
++                    }
++                    // else{
++                    //     SVF::SVFUtil::outs() << "Metadata ID match "<< "\n";
++                    // }
++                    localRows.push_back(AliasEntry{
++                        pack(std::max(leftMetadataId, rightMetadataId),
++                             std::min(leftMetadataId, rightMetadataId)),
++                        static_cast<uint8_t>(result == AliasResult::NoAlias ? 2 : 1)});
++                    ++localAliasCount;
++                    
++                    // if(result == AliasResult::MayAlias) {
++                    //     SVF::SVFUtil::outs() << "MayAlias: " << leftMetadataId << " and " << rightMetadataId << "\n";
++                    // }
++                    if (localRows.size() >= BATCH)
++                    {
++                        enqueueRows(localRows);
++                        localRows.clear();
++                        localRows.reserve(BATCH);
++                    }
++                }
++            }
++
++            enqueueRows(localRows);
++
++            #pragma omp atomic
++            noAliasCount += localAliasCount;
++        }
++    };
++
++    collectAliasRows(
++        storePointersVec,
++        loadPointersVec,
++        "Checking load-store alias relationships",
++        [](size_t, size_t) { return true; },
++        [](const auto& s)
++        {
++            return s.lhsVarId;
++        },
++        [](const auto& l)
++        {
++            return l.rhsVarId;
++        },
++        [](const auto& s)
++        {
++            return s.nodeId;
++        },
++        [](const auto& l)
++        {
++            return l.nodeId;
++        },
++        AliasCount_ls
++    );
++
++    collectAliasRows(
++        storePointersVec,
++        storePointersVec,
++        "Checking store-store alias relationships",
++        [](size_t i, size_t j) { return j > i; },
++        [](const auto& s)
++        {
++            return s.lhsVarId;
++        },
++        [](const auto& s) {
++            return s.lhsVarId;
++        },
++        [](const auto& s)
++        {
++            return s.nodeId;
++        },
++        [](const auto& s)
++        {
++            return s.nodeId;
++        },
++        AliasCount_ss
++    );
++
++    #ifdef WRITE_LOAD_LOAD_ALIAS_TO_DB
++    collectAliasRows(
++        loadPointersVec,
++        loadPointersVec,
++        "Checking load-load alias relationships",
++        [](size_t i, size_t j) { return j > i; },
++        [](const auto& l)
++        {
++            return l.rhsVarId;
++        },
++        [](const auto& l)
++        {
++            return l.rhsVarId;
++        },
++        [](const auto& l)
++        {
++            return l.nodeId;
++        },
++        [](const auto& l)
++        {
++            return l.nodeId;
++        },
++        AliasCount_ll
++    );
++    #endif
++
++    {
++        std::lock_guard lock(queueMutex);
++        done = true;
++    }
++
++    queueCV.notify_one();
++
++    writer.join();
++    std::cout << "Finished checking alias relationships\n";
++    totalAliasCount = AliasCount_ll + AliasCount_ss + AliasCount_ls;
++    SVFUtil::outs() << "Total Alias pairs: " << totalAliasCount << "\n";
++    sqlite3_close(conn);
++    // #pragma omp taskwait
++    #ifdef LOG_compile_time
++    const auto buildDatabaseEnd = std::chrono::steady_clock::now();
++    const std::chrono::duration<double> buildDatabaseElapsed = buildDatabaseEnd - buildDatabaseStart;
++    std::cout << "Time to build database: " << buildDatabaseElapsed.count() << " seconds\n";
++    #endif
++// }
++}
+ 
+ const PointsTo& WPAPass::getPts(NodeID var)
+ {
+@@ -170,6 +886,13 @@ ModRefInfo WPAPass::getModRefInfo(const CallICFGNode* callInst)
+ }
+ 
+ 
++// /*!
++//  * Return mod-ref results of a CallInst to a specific memory location
++//  */
++// ModRefInfo WPAPass::getModRefInfo(const CallInst* callInst, const Value* V) {
++//     assert(PASelected.isSet(PointerAnalysis::AndersenWaveDiff_WPA) && anderSVFG && "mod-ref query is only support with -ander and -svfg turned on");
++//     return _svfg->getMSSA()->getMRGenerator()->getModRefInfo(SVFUtil::getLLVMCallSite(callInst), V);
++// }
+ /*!
+  * Return mod-ref result between two CallInsts
+  */
+@@ -178,3 +901,14 @@ ModRefInfo WPAPass::getModRefInfo(const CallICFGNode* callInst1, const CallICFGN
+     assert(Options::PASelected(PointerAnalysis::AndersenWaveDiff_WPA) && Options::AnderSVFG() && "mod-ref query is only support with -ander and -svfg turned on");
+     return _svfg->getMSSA()->getMRGenerator()->getModRefInfo(callInst1, callInst2);
+ }
++
++/*!
++ * Return mod-ref results of a Callsite to a specific memory location
++ */
++// ModRefInfo getModRefInfo(const CallICFGNode* callInst, const SVFValue* Loc)
++// {
++//     assert(Options::PASelected(PointerAnalysis::AndersenWaveDiff_WPA) && Options::AnderSVFG() && "mod-ref query is only support with -ander and -svfg turned on");
++//     // ICFG* icfg = _svfg->getPAG()->getICFG();
++//     // const CallICFGNode* cbn = icfg->getCallICFGNode(callInst.getInstruction());
++//     return _svfg->getMSSA()->getMRGenerator()->getModRefInfo(callInst, Loc);
++// }

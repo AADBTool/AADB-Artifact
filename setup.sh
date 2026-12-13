@@ -11,12 +11,14 @@ echo "SVF build complete"
 
 
 cd ../..
+
 git clone https://github.com/riscv-collab/riscv-gnu-toolchain.git
+mkdir -p riscv_toolchain_install_dir
 cd riscv-gnu-toolchain
 git submodule update --init --recursive
 mkdir build
 cd build
-../configure
+../configure --prefix=/artifact/riscv_toolchain_install_dir --with-arch=rv64gv_zvl512b_zicsr --with-abi=lp64d
 make
 echo "RISC-V GNU Toolchain build complete"
 
@@ -24,7 +26,7 @@ cd ../
 cd llvm-project
 mkdir build
 cd build
-cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DLLVM_ENABLE_PROJECTS="clang;lld" -DLLVM_TARGETS_TO_BUILD="RISCV" ../
+cmake -G Ninja ../llvm -DLLVM_ENABLE_PROJECTS="clang" -DLLVM_TARGETS_TO_BUILD="Native;RISCV" -DCMAKE_BUILD_TYPE=Debug -DLLVM_ENABLE_LLD=ON
 make -j$(nproc)
 echo "LLVM build complete"
 
